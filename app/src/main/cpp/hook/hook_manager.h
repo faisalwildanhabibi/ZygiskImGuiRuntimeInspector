@@ -6,8 +6,10 @@
 
 namespace hook {
 
-bool InstallHook(void *target, void *replacement, void **original);
-bool RemoveHook(void *target);
+void EnsureInitialized();
+void *InstallHook(void *target, void *replacement, void **original);
+void *InstallSymbolHook(const char *lib_name, const char *sym_name, void *replacement, void **original);
+bool RemoveHook(void *stub);
 
 enum class PatchPreset {
     ReturnTrue,

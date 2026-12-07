@@ -12,7 +12,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "dobby.h"
+#include "hook/hook_manager.h"
 
 namespace stealth {
 
@@ -172,13 +172,10 @@ bool InstallMapsFilter() {
     if (g_maps_hook_installed.load()) {
         return true;
     }
-    void *sym = DobbySymbolResolver(OBF("libc.so"), OBF("openat"));
-    if (!sym) {
-        return false;
-    }
-    int res = DobbyHook(sym, reinterpret_cast<void *>(HookedOpenat),
-                        reinterpret_cast<void **>(&orig_openat));
-    if (res == 0) {
+    void *stub = hook::InstallSymbolHook(OBF("libc.so"), OBF("openat"),
+                                         reinterpret_cast<void *>(HookedOpenat),
+                                         reinterpret_cast<void **>(&orig_openat));
+    if (stub != nullptr) {
         g_maps_hook_installed.store(true);
         return true;
     }

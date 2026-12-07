@@ -1,12 +1,11 @@
 #include "il2cpp/il2cpp_inspector.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
-
-#include "dobby.h"
 
 namespace il2cpp_inspector {
 
@@ -40,9 +39,21 @@ std::string SafeTypeName(const Il2CppType *type) {
     return res;
 }
 
-void TracePreHandler(void *address, DobbyRegisterContext *ctx) {
+constexpr size_t kMaxTraceSlots = 16;
+
+struct TraceSlot {
+    uintptr_t addr = 0;
+    void *orig = nullptr;
+    void *stub = nullptr;
+    bool used = false;
+};
+
+std::array<TraceSlot, kMaxTraceSlots> g_trace_slots{};
+
+void RecordTraceHit(size_t slot_idx, uintptr_t x0) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
-    auto it = g_traced_methods.find(reinterpret_cast<uintptr_t>(address));
+    uintptr_t addr = g_trace_slots[slot_idx].addr;
+    auto it = g_traced_methods.find(addr);
     if (it == g_traced_methods.end() || !it->second.active) {
         return;
     }
@@ -53,30 +64,44 @@ void TracePreHandler(void *address, DobbyRegisterContext *ctx) {
     if (il2cpp_api::method_get_flags) {
         is_static = (il2cpp_api::method_get_flags(mi, nullptr) & il2cpp_api::METHOD_ATTRIBUTE_STATIC) != 0;
     }
-    if (!is_static && ctx) {
-        void *inst = reinterpret_cast<void *>(ctx->general.regs.x0);
-        if (inst != nullptr) {
-            it->second.last_instance = inst;
-            bool exists = false;
-            for (const auto &ci : g_captured_instances) {
-                if (ci.ptr == inst) {
-                    exists = true;
-                    break;
-                }
+    if (!is_static && x0 != 0) {
+        void *inst = reinterpret_cast<void *>(x0);
+        it->second.last_instance = inst;
+        bool exists = false;
+        for (const auto &ci : g_captured_instances) {
+            if (ci.ptr == inst) {
+                exists = true;
+                break;
             }
-            if (!exists && g_captured_instances.size() < 128) {
-                Il2CppClass *klass = mi->klass;
-                const char *cname = (klass && il2cpp_api::class_get_name)
-                                        ? il2cpp_api::class_get_name(klass)
-                                        : "Object";
-                char buf[128];
-                std::snprintf(buf, sizeof(buf), "%s @ 0x%lx", cname ? cname : "Object",
-                              static_cast<unsigned long>(reinterpret_cast<uintptr_t>(inst)));
-                g_captured_instances.push_back({inst, klass, buf});
-            }
+        }
+        if (!exists && g_captured_instances.size() < 128) {
+            Il2CppClass *klass = mi->klass;
+            const char *cname = (klass && il2cpp_api::class_get_name)
+                                    ? il2cpp_api::class_get_name(klass)
+                                    : "Object";
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "%s @ 0x%lx", cname ? cname : "Object",
+                          static_cast<unsigned long>(x0));
+            g_captured_instances.push_back({inst, klass, buf});
         }
     }
 }
+
+template <size_t N>
+uintptr_t TraceTrampoline(uintptr_t x0, uintptr_t x1, uintptr_t x2, uintptr_t x3,
+                          uintptr_t x4, uintptr_t x5, uintptr_t x6, uintptr_t x7) {
+    RecordTraceHit(N, x0);
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    return reinterpret_cast<Fn>(g_trace_slots[N].orig)(x0, x1, x2, x3, x4, x5, x6, x7);
+}
+
+template <size_t... Is>
+constexpr auto MakeTrampolines(std::index_sequence<Is...>) {
+    return std::array<void *, sizeof...(Is)>{reinterpret_cast<void *>(&TraceTrampoline<Is>)...};
+}
+
+const auto kTrampolines = MakeTrampolines(std::make_index_sequence<kMaxTraceSlots>{});
 
 } // namespace
 
@@ -205,9 +230,19 @@ bool ToggleTraceMethod(const MethodInfo *method, const std::string &label) {
         return it->second.active;
     }
 
-    if (DobbyInstrument(method->methodPointer, TracePreHandler) == 0) {
-        g_traced_methods[addr] = {method, label, 0, nullptr, true};
-        return true;
+    for (size_t i = 0; i < kMaxTraceSlots; ++i) {
+        if (!g_trace_slots[i].used) {
+            void *stub = hook::InstallHook(method->methodPointer, kTrampolines[i],
+                                           &g_trace_slots[i].orig);
+            if (stub != nullptr) {
+                g_trace_slots[i].addr = addr;
+                g_trace_slots[i].stub = stub;
+                g_trace_slots[i].used = true;
+                g_traced_methods[addr] = {method, label, 0, nullptr, true};
+                return true;
+            }
+            return false;
+        }
     }
     return false;
 }

@@ -1,14 +1,17 @@
 #include "hook/hook_manager.h"
 
 #include <cstring>
+#include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include "dobby.h"
+#include "shadowhook.h"
 
 namespace hook {
 
 namespace {
+
+std::once_flag g_sh_init_once;
 
 bool WriteProtectedMemory(uintptr_t addr, const void *data, size_t size) {
     if (addr == 0 || data == nullptr || size == 0) {
@@ -34,18 +37,33 @@ bool WriteProtectedMemory(uintptr_t addr, const void *data, size_t size) {
 
 } // namespace
 
-bool InstallHook(void *target, void *replacement, void **original) {
-    if (!target || !replacement) {
-        return false;
-    }
-    return DobbyHook(target, replacement, original) == 0;
+void EnsureInitialized() {
+    std::call_once(g_sh_init_once, []() {
+        shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
+    });
 }
 
-bool RemoveHook(void *target) {
-    if (!target) {
+void *InstallHook(void *target, void *replacement, void **original) {
+    if (!target || !replacement) {
+        return nullptr;
+    }
+    EnsureInitialized();
+    return shadowhook_hook_func_addr(target, replacement, original);
+}
+
+void *InstallSymbolHook(const char *lib_name, const char *sym_name, void *replacement, void **original) {
+    if (!lib_name || !sym_name || !replacement) {
+        return nullptr;
+    }
+    EnsureInitialized();
+    return shadowhook_hook_sym_name(lib_name, sym_name, replacement, original);
+}
+
+bool RemoveHook(void *stub) {
+    if (!stub) {
         return false;
     }
-    return DobbyDestroy(target) == 0;
+    return shadowhook_unhook(stub) == 0;
 }
 
 bool MemoryPatch::Apply() {

@@ -9,7 +9,6 @@
 #include <atomic>
 #include <mutex>
 
-#include "dobby.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 
@@ -98,23 +97,19 @@ bool Initialize(const std::string &package_name, const std::string &app_data_dir
     g_package_name = package_name;
     g_app_data_dir = app_data_dir;
 
-    void *egl_swap = DobbySymbolResolver(OBF("libEGL.so"), OBF("eglSwapBuffers"));
-    if (!egl_swap) {
+    void *swap_stub = hook::InstallSymbolHook(
+        OBF("libEGL.so"), OBF("eglSwapBuffers"),
+        reinterpret_cast<void *>(HookedEglSwapBuffers),
+        reinterpret_cast<void **>(&orig_eglSwapBuffers));
+    if (!swap_stub) {
         return false;
     }
 
-    if (!hook::InstallHook(egl_swap, reinterpret_cast<void *>(HookedEglSwapBuffers),
-                           reinterpret_cast<void **>(&orig_eglSwapBuffers))) {
-        return false;
-    }
-
-    void *init_motion = DobbySymbolResolver(
+    hook::InstallSymbolHook(
         OBF("libinput.so"),
-        OBF("_ZN7android13InputConsumer21initializeMotionEventEPNS_11MotionEventEPKNS_12InputMessageE"));
-    if (init_motion) {
-        hook::InstallHook(init_motion, reinterpret_cast<void *>(HookedInitializeMotionEvent),
-                          reinterpret_cast<void **>(&orig_initializeMotionEvent));
-    }
+        OBF("_ZN7android13InputConsumer21initializeMotionEventEPNS_11MotionEventEPKNS_12InputMessageE"),
+        reinterpret_cast<void *>(HookedInitializeMotionEvent),
+        reinterpret_cast<void **>(&orig_initializeMotionEvent));
 
     return true;
 }

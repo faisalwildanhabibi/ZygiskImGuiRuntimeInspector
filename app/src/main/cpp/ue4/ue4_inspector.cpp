@@ -1,6 +1,7 @@
 #include "ue4/ue4_inspector.h"
 #include "stealth/obfuscate.h"
 
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -9,8 +10,6 @@
 #include <link.h>
 #include <mutex>
 #include <unordered_map>
-
-#include "dobby.h"
 
 namespace ue4_inspector {
 
@@ -53,39 +52,60 @@ int CollectSegmentsCb(struct dl_phdr_info *info, size_t /*size*/, void * /*data*
     return 1;
 }
 
-void TracePreHandler(void *address, DobbyRegisterContext *ctx) {
-    uintptr_t abs_addr = reinterpret_cast<uintptr_t>(address);
-    if (abs_addr < g_base) return;
-    uintptr_t rva = abs_addr - g_base;
+constexpr size_t kMaxUe4TraceSlots = 16;
 
+struct Ue4TraceSlot {
+    uintptr_t rva = 0;
+    void *orig = nullptr;
+    void *stub = nullptr;
+    bool used = false;
+};
+
+std::array<Ue4TraceSlot, kMaxUe4TraceSlots> g_ue4_trace_slots{};
+
+void RecordUe4TraceHit(size_t slot_idx, uintptr_t x0) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
+    uintptr_t rva = g_ue4_trace_slots[slot_idx].rva;
     auto it = g_traced_rvas.find(rva);
     if (it == g_traced_rvas.end() || !it->second.active) {
         return;
     }
     it->second.hit_count++;
 
-    if (ctx) {
-        uintptr_t x0 = static_cast<uintptr_t>(ctx->general.regs.x0);
-        if (x0 != 0) {
-            it->second.last_x0 = x0;
-            bool exists = false;
-            for (const auto &cp : g_captured_ptrs) {
-                if (cp.ptr == x0) {
-                    exists = true;
-                    break;
-                }
+    if (x0 != 0) {
+        it->second.last_x0 = x0;
+        bool exists = false;
+        for (const auto &cp : g_captured_ptrs) {
+            if (cp.ptr == x0) {
+                exists = true;
+                break;
             }
-            if (!exists && g_captured_ptrs.size() < 128) {
-                char buf[96];
-                std::snprintf(buf, sizeof(buf), "0x%lx (from +0x%lx)",
-                              static_cast<unsigned long>(x0),
-                              static_cast<unsigned long>(rva));
-                g_captured_ptrs.push_back({x0, rva, buf});
-            }
+        }
+        if (!exists && g_captured_ptrs.size() < 128) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "0x%lx (from +0x%lx)",
+                          static_cast<unsigned long>(x0),
+                          static_cast<unsigned long>(rva));
+            g_captured_ptrs.push_back({x0, rva, buf});
         }
     }
 }
+
+template <size_t N>
+uintptr_t Ue4TraceTrampoline(uintptr_t x0, uintptr_t x1, uintptr_t x2, uintptr_t x3,
+                             uintptr_t x4, uintptr_t x5, uintptr_t x6, uintptr_t x7) {
+    RecordUe4TraceHit(N, x0);
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    return reinterpret_cast<Fn>(g_ue4_trace_slots[N].orig)(x0, x1, x2, x3, x4, x5, x6, x7);
+}
+
+template <size_t... Is>
+constexpr auto MakeUe4Trampolines(std::index_sequence<Is...>) {
+    return std::array<void *, sizeof...(Is)>{reinterpret_cast<void *>(&Ue4TraceTrampoline<Is>)...};
+}
+
+const auto kUe4Trampolines = MakeUe4Trampolines(std::make_index_sequence<kMaxUe4TraceSlots>{});
 
 struct PatternByte {
     uint8_t val = 0;
@@ -203,9 +223,19 @@ bool ToggleTraceRva(uintptr_t rva, const std::string &label) {
         return it->second.active;
     }
 
-    if (DobbyInstrument(target, TracePreHandler) == 0) {
-        g_traced_rvas[rva] = {rva, label, 0, 0, true};
-        return true;
+    for (size_t i = 0; i < kMaxUe4TraceSlots; ++i) {
+        if (!g_ue4_trace_slots[i].used) {
+            void *stub = hook::InstallHook(target, kUe4Trampolines[i],
+                                           &g_ue4_trace_slots[i].orig);
+            if (stub != nullptr) {
+                g_ue4_trace_slots[i].rva = rva;
+                g_ue4_trace_slots[i].stub = stub;
+                g_ue4_trace_slots[i].used = true;
+                g_traced_rvas[rva] = {rva, label, 0, 0, true};
+                return true;
+            }
+            return false;
+        }
     }
     return false;
 }
@@ -290,6 +320,7 @@ bool DumpUObjects(uintptr_t guobject_rva, uintptr_t fnamepool_rva,
     uintptr_t obj_array_addr = g_base + guobject_rva;
     uintptr_t fnamepool_addr = g_base + fnamepool_rva;
 
+    // FUObjectArray::ObjObjects (FChunkedFixedUObjectArray at +0x10)
     uintptr_t objects_ptr = *reinterpret_cast<const uintptr_t *>(obj_array_addr + 0x10);
     int32_t num_elements = *reinterpret_cast<const int32_t *>(obj_array_addr + 0x10 + 0x14);
     if (objects_ptr == 0 || num_elements <= 0 || num_elements > 500000) {

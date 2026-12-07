@@ -15,15 +15,34 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(imgui)
 
 FetchContent_Declare(
-    dobby
-    GIT_REPOSITORY https://github.com/jmpews/Dobby.git
-    GIT_TAG        master
+    shadowhook
+    GIT_REPOSITORY https://github.com/bytedance/android-inline-hook.git
+    GIT_TAG        v1.0.10
     GIT_SHALLOW    TRUE
 )
-set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)
-set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(dobby)
+FetchContent_GetProperties(shadowhook)
+if(NOT shadowhook_POPULATED)
+    FetchContent_Populate(shadowhook)
+endif()
+
+set(SH_CPP "${shadowhook_SOURCE_DIR}/shadowhook/src/main/cpp")
+file(GLOB SHADOWHOOK_SRC
+    "${SH_CPP}/*.c"
+    "${SH_CPP}/arch/arm64/*.c"
+    "${SH_CPP}/common/*.c"
+    "${SH_CPP}/third_party/*/*.c"
+)
+add_library(shadowhook_static STATIC ${SHADOWHOOK_SRC})
+target_compile_options(shadowhook_static PRIVATE -std=c17 -O2 -ffunction-sections -fdata-sections)
+target_include_directories(shadowhook_static PUBLIC
+    "${SH_CPP}"
+    "${SH_CPP}/include"
+    "${SH_CPP}/arch/arm64"
+    "${SH_CPP}/common"
+    "${SH_CPP}/third_party/xdl"
+    "${SH_CPP}/third_party/bsd"
+    "${SH_CPP}/third_party/lss"
+)
 
 set(IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -59,7 +78,7 @@ target_compile_definitions(zygisk_tool PRIVATE
 )
 
 target_link_libraries(zygisk_tool PRIVATE
-    dobby
+    shadowhook_static
     EGL
     GLESv3
     android
