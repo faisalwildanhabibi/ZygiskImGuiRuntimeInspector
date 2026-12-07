@@ -176,8 +176,8 @@ bool InstallMapsFilter() {
     if (!sym) {
         return false;
     }
-    int res = DobbyHook(sym, reinterpret_cast<dobby_dummy_func_t>(HookedOpenat),
-                        reinterpret_cast<dobby_dummy_func_t *>(&orig_openat));
+    int res = DobbyHook(sym, reinterpret_cast<void *>(HookedOpenat),
+                        reinterpret_cast<void **>(&orig_openat));
     if (res == 0) {
         g_maps_hook_installed.store(true);
         return true;

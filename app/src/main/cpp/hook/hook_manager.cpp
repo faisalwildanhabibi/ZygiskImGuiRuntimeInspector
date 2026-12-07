@@ -38,8 +38,7 @@ bool InstallHook(void *target, void *replacement, void **original) {
     if (!target || !replacement) {
         return false;
     }
-    return DobbyHook(target, reinterpret_cast<dobby_dummy_func_t>(replacement),
-                     reinterpret_cast<dobby_dummy_func_t *>(original)) == 0;
+    return DobbyHook(target, replacement, original) == 0;
 }
 
 bool RemoveHook(void *target) {
