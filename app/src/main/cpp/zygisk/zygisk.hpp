@@ -1,6 +1,7 @@
 #pragma once
 
 #include <jni.h>
+#include <sys/types.h>
 
 #define ZYGISK_API_VERSION 4
 
@@ -104,9 +105,7 @@ struct Api {
         return tbl->exemptFd(fd);
     }
 
-private:
-    internal::api_table *tbl;
-    template <class T> friend void entry_impl(internal::api_table *, JNIEnv *);
+    internal::api_table *tbl = nullptr;
 };
 
 namespace internal {
